@@ -1,19 +1,25 @@
-# Geokit - Laravel Geocoding Toolkit
+# Geokit — Multi-Provider Geocoding Engine for Laravel
 
-A clean and extensible geocoding toolkit for Laravel that supports multiple providers with automatic fallback handling.
+A clean, resilient, and extensible geocoding engine for Laravel (`11.x`, `12.x`, `13.x`) supporting **forward geocoding**, **reverse geocoding**, and **autocomplete** across multiple providers with smart fallback, optional parallel `Http::pool()` ranking, Laravel Cache integration, and a shared 3-state circuit breaker.
 
 ## Features
 
-- 🌍 **Multiple Providers**: Geoapify (premium) and Nominatim (free) support
-- 🔄 **Smart Fallback**: Automatically falls back to next provider if one fails
-- 🛡️ **Quota Protection**: Detects API quota issues and handles them gracefully  
-- 🎯 **Consistent Results**: Unified response format across all providers
-- ⚡ **Laravel Integration**: Facade and Service injection support
-- 🔧 **Configurable**: Easy configuration and extensible architecture
+- **Multiple Providers:** Built-in support for **Geoapify**, **LocationIQ** (US & EU regions), and **Nominatim** (public OSM or self-hosted URL with SSRF protection).
+- **Fallback & Parallel Strategies:**
+  - `fallback` (default): Stops immediately on the first healthy provider that returns results to protect latency and API quota.
+  - `parallel`: Queries enabled, healthy, parallel-capable providers concurrently via Laravel `Http::pool()`, clusters nearby coordinates, merges complementary components, preserves provenance, and ranks deterministically.
+- **Forward, Reverse & Autocomplete:** Clean fluent API (`Geokit::forward()`, `Geokit::reverse()`, `Geokit::autocomplete()`) plus backward-friendly `Geokit::search()` shorthand.
+- **Laravel Cache & Safe Invalidation:** Redis-friendly caching with single-flight locking (`Cache::lock()`), provider `CachePolicy` TTL enforcement (e.g., LocationIQ's 48h cap), and namespace generation keys so `geokit:cache-clear` never flushes unrelated application cache.
+- **Shared 3-State Circuit Breaker:** Cache-backed `CLOSED → OPEN → HALF_OPEN` circuit breaker safe for PHP-FPM, queues, and Laravel Octane.
+- **Extensible Driver Manager:** Register custom providers via `Geokit::extend(...)` using segregated operation contracts (`ForwardGeocoderInterface`, `ReverseGeocoderInterface`, `AutocompleteGeocoderInterface`).
+- **Observability & Structured DTOs:** `Geokit::health()`, Artisan commands (`geokit:health`, `geokit:cache-clear`), lightweight lifecycle events, and `final readonly` `JsonSerializable` DTOs ready for REST APIs, frontends, and AI agents.
+
+## Requirements
+
+- PHP `8.2+` (tested on `8.2`, `8.3`, `8.4`, `8.5`)
+- Laravel `11.0+`, `12.0+`, or `13.0+`
 
 ## Installation
-
-Install the package via Composer:
 
 ```bash
 composer require topukhan/geokit
@@ -27,187 +33,143 @@ php artisan vendor:publish --tag=geokit-config
 
 ## Configuration
 
-### Environment Variables
-
-Add these variables to your `.env` file:
+Add your provider credentials and preferences to `.env`:
 
 ```env
-# Optional: Your Geoapify API key (if you have one)
-GEOKIT_GEOAPIFY_KEY=your_geoapify_api_key_here
+# Resolution strategy: "fallback" (default) or "parallel"
+GEOKIT_STRATEGY=fallback
 
-# Optional: Request timeout in seconds (default: 30)
-GEOKIT_TIMEOUT=30
-
-# Optional: Maximum results per search (default: 10)
+# Default country filter (defaults to "bd" when unset; use "*" for global unrestricted search)
+GEOKIT_COUNTRY_CODES=bd
+GEOKIT_LANGUAGE=en
 GEOKIT_MAX_RESULTS=10
+GEOKIT_TIMEOUT=10
+GEOKIT_THROW_ON_FAILURE=false
 
-# Optional: User agent for API requests
-GEOKIT_USER_AGENT="Your App Name/1.0"
+# Provider API keys (no hardcoded keys are shipped)
+GEOKIT_GEOAPIFY_KEY=your_geoapify_key
+GEOKIT_LOCATIONIQ_KEY=your_locationiq_key
+GEOKIT_LOCATIONIQ_REGION=us
+
+# Nominatim (public OSM or self-hosted)
+GEOKIT_NOMINATIM_BASE_URL=https://nominatim.openstreetmap.org
+GEOKIT_NOMINATIM_ALLOW_PRIVATE_URL=false
+GEOKIT_USER_AGENT="YourApp/1.0 (contact@yourdomain.com)"
+
+# Caching & Circuit Breaker (Redis recommended)
+GEOKIT_CACHE_ENABLED=true
+GEOKIT_CACHE_STORE=redis
+GEOKIT_CACHE_TTL=86400
+GEOKIT_CIRCUIT_BREAKER_ENABLED=true
 ```
 
-### Config File
-
-The `config/geokit.php` file allows you to customize:
-
-- Provider order and selection
-- API keys
-- Request timeouts
-- Result limits
+> **Note on Country Codes:**
+> - Omitting `GEOKIT_COUNTRY_CODES` defaults to `['bd']`.
+> - Set `GEOKIT_COUNTRY_CODES=*` or `'country_codes' => null` in `config/geokit.php` for unrestricted global search.
+> - Per-query `->countryCodes(...)`, `->country(...)`, or `->global()` always overrides global configuration.
 
 ## Usage
 
-### Using the Facade
+### Forward Geocoding
 
 ```php
 use Topukhan\Geokit\Facades\Geokit;
 
+// Quick shorthand (uses configured defaults)
 $response = Geokit::search('Tongi, Dhaka');
 
-// Check if we got results
+// Fluent builder with full control
+$response = Geokit::forward('Tongi, Dhaka')
+    ->countryCodes(['bd'])
+    ->language('en')
+    ->limit(5)
+    ->strategy('parallel') // or 'fallback'
+    ->get();
+
 if ($response->hasResults()) {
-    echo "Found {$response->count()} results\n";
-    
-    // Get the first result
-    $first = $response->first();
-    echo "Best match: {$first->formatted}\n";
-    echo "Coordinates: {$first->lat}, {$first->lng}\n";
-    echo "Provider: {$first->provider}\n";
-    
-    // Access address components
-    if (isset($first->components['city'])) {
-        echo "City: {$first->components['city']}\n";
-    }
+    $best = $response->first();
+    // $best->formatted, $best->lat, $best->lng, $best->components
+    // $best->provider, $best->sourceProviders, $best->confidence
+    // $best->confidenceBreakdown, $best->attribution
 }
 
-// Check if fallback was used
-if ($response->usedFallback) {
-    echo "Used fallback providers\n";
-}
-
-// See which providers failed
-if (!empty($response->failedProviders)) {
-    echo "Failed providers: " . implode(', ', $response->failedProviders) . "\n";
-}
+// Unrestricted global search
+$london = Geokit::forward('London, UK')->global()->first();
 ```
 
-### Using Service Injection
+### Reverse Geocoding
 
 ```php
-use Topukhan\Geokit\Services\AddressResolverService;
-
-class LocationController extends Controller
-{
-    public function search(Request $request, AddressResolverService $geokit)
-    {
-        $response = $geokit->search($request->input('query'));
-        
-        return response()->json($response->toArray());
-    }
-}
+$response = Geokit::reverse(23.8896, 90.3961)
+    ->language('en')
+    ->get();
 ```
 
-## Response Format
-
-All searches return a `GeocodeResponse` object with this structure:
+### Autocomplete
 
 ```php
-GeocodeResponse {
-    +query: string           // Original search query
-    +results: array         // Array of GeocodeResult objects
-    +usedFallback: bool     // Whether fallback providers were used
-    +failedProviders: array // Names of providers that failed
-}
+$suggestions = Geokit::autocomplete('Dhanmondi')
+    ->country('bd')
+    ->limit(5)
+    ->get();
 ```
 
-Each result in the `results` array is a `GeocodeResult` object:
+### Provider Health & Cache Management
 
 ```php
-GeocodeResult {
-    +provider: string    // Provider name (e.g., 'geoapify', 'nominatim')
-    +formatted: string   // Full formatted address
-    +lat: float         // Latitude
-    +lng: float         // Longitude
-    +components: array  // Address components (city, state, country, etc.)
-}
+// Programmatic health check (never exposes credentials)
+$health = Geokit::health();
+
+// Invalidate Geokit cache entries only
+Geokit::clearCache();
+
+// Reset a provider's circuit breaker manually
+Geokit::resetCircuit('geoapify');
 ```
 
-### Example Response
+Artisan commands:
 
-```json
-{
-    "query": "Tongi, Dhaka",
-    "results": [
-        {
-            "provider": "geoapify",
-            "formatted": "Tongi, Gazipur District, Dhaka Division, Bangladesh",
-            "lat": 23.8896,
-            "lng": 90.3961,
-            "components": {
-                "city": "Tongi",
-                "district": "Gazipur District", 
-                "state": "Dhaka Division",
-                "country": "Bangladesh",
-                "country_code": "BD"
-            }
-        }
-    ],
-    "usedFallback": false,
-    "failedProviders": []
-}
+```bash
+php artisan geokit:health
+php artisan geokit:health --json
+php artisan geokit:cache-clear
 ```
 
-## Provider Details
+## Extending with Custom Drivers
 
-### Geoapify
-- **Type**: Premium (requires API key)
-- **Quota**: Varies by plan
-- **Accuracy**: High
-- **Coverage**: Global
-
-### Nominatim  
-- **Type**: Free (no API key required)
-- **Quota**: Rate limited
-- **Accuracy**: Good
-- **Coverage**: Global (OpenStreetMap data)
-
-## Error Handling
-
-The package handles various error scenarios automatically:
-
-- **Invalid API Keys**: Automatically falls back to next provider
-- **Quota Exceeded**: Detects quota issues and skips provider
-- **Network Timeouts**: Respects configured timeout limits
-- **Rate Limits**: Handles rate limiting gracefully
-
-## Extending with New Providers
-
-To add a new geocoding provider:
-
-1. Create a new class implementing `GeocodingDriverInterface`
-2. Add it to the service provider's provider mapping
-3. Update the configuration file
-
-Example:
+Register custom providers in your `AppServiceProvider::boot()`. Drivers only need to implement the operation interfaces they support (`ForwardGeocoderInterface`, `ReverseGeocoderInterface`, `AutocompleteGeocoderInterface`):
 
 ```php
-use Topukhan\Geokit\Contracts\GeocodingDriverInterface;
+use Topukhan\Geokit\Contracts\ForwardGeocoderInterface;
+use Topukhan\Geokit\Data\GeocodeQuery;
+use Topukhan\Geokit\Data\GeocodeResult;
+use Topukhan\Geokit\Data\ProviderCapabilities;
+use Topukhan\Geokit\Facades\Geokit;
 
-class GoogleGeocoder implements GeocodingDriverInterface
-{
-    public function getName(): string
-    {
-        return 'google';
-    }
-    
-    // Implement other interface methods...
-}
+Geokit::extend('my_provider', function ($app, array $config): ForwardGeocoderInterface {
+    return new MyCustomGeocoder($config);
+});
 ```
 
-## Requirements
+## Provider Capabilities & ToS Compliance
 
-- PHP 8.2+
-- Laravel 10.0+
+| Provider | Forward | Reverse | Autocomplete | Parallel Default | Cache Policy Notes |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **Geoapify** | Yes | Yes | Yes | Yes | Attribution preserved |
+| **LocationIQ** | Yes | Yes | Yes | Yes | 48-hour max cache TTL cap (`172800s`) enforced by default |
+| **Nominatim (Public OSM)** | Yes | Yes | No | No | Respects OSM 1 req/sec & User-Agent policy; parallel auto-enabled for self-hosted `base_url` |
+
+## Quality & Testing
+
+```bash
+composer check        # Laravel Pint + PHPStan Level 8 + PHPUnit
+composer audit        # Dependency security audit
+```
+
+## Upgrading
+
+See [UPGRADE.md](UPGRADE.md) for v2 → v3 migration details.
 
 ## License
 
-This package is open-sourced software licensed under the MIT license.
+Open-sourced software licensed under the [MIT license](LICENSE).
