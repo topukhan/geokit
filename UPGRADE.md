@@ -21,6 +21,10 @@ Geokit `v3.0.0` is a ground-up modernization of the package for Laravel 11, 12, 
    - `GeocodingDriverInterface` is now segregated into `GeocodingDriverInterface`, `ForwardGeocoderInterface`, `ReverseGeocoderInterface`, `AutocompleteGeocoderInterface`, and optional `PoolableGeocoderInterface`.
    - `Geokit::search($query)` remains available as a shorthand on the `Geokit` facade and `GeokitManager`.
 
-5. **Default Resolution Behavior:**
+5. **DTO Structure & Default Limits:**
+   - `GeocodeResult` and `GeocodeResponse` are now `final readonly` classes implementing `JsonSerializable` (`GeocodeResponse` also implements `Countable`), with additional metadata fields (`placeId`, `resultType`, `confidence`, `confidenceBreakdown`, `sourceProviders`, `attribution`, `retrievedAt`, `operation`, `strategy`, `cached`).
+   - `Geokit::reverse()` defaults to `limit(1)` and `Geokit::autocomplete()` defaults to `min(5, config('geokit.max_results'))`, both overridable via `->limit(...)`.
+
+6. **Default Resolution Behavior:**
    - `fallback` is now a true short-circuit fallback (stops on first healthy provider returning results) rather than sequentially calling all providers on every query.
    - To query multiple providers concurrently and merge/rank the best results, set `GEOKIT_STRATEGY=parallel` or call `->strategy('parallel')`.

@@ -82,4 +82,4 @@ jobs:
         run: composer analyse
 
       - name: Security audit (Composer Audit)
-        run: composer audit --locked
+        run: composer audit

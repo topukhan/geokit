@@ -24,8 +24,8 @@ This file is the source of truth for architecture, code conventions, security ru
 ## Security & Compliance Rules
 
 - **No Hardcoded Secrets:** Never commit API keys, tokens, or personal credentials in `config/`, `src/`, `tests/`, or `docs/`. Default all provider API keys to `null`.
-- **No Credential Leakage:** Never include API keys, `apiKey`, `key`, or `Authorization` headers in exception messages, logs, health snapshots, circuit-breaker metadata, or Laravel event payloads.
-- **SSRF Protection:** Validate any user-configured provider `base_url` (such as self-hosted Nominatim) via `UrlValidator`: enforce `https` (or explicit `http` opt-in), forbid embedded credentials, and block loopback/private/link-local/metadata IP ranges unless explicitly enabled for self-hosted environments.
+- **No Credential Leakage:** Never include API keys, `apiKey`, `key`, `token`, or `Authorization` headers in exception messages, chained `$previous` transport exceptions, logs, health snapshots, circuit-breaker metadata, or Laravel event payloads. Always sanitize arbitrary error strings via `SecretRedactor`.
+- **SSRF Protection:** Validate any user-configured provider `base_url` (such as self-hosted Nominatim) via `UrlValidator`: enforce `https` (or explicit `http` opt-in), forbid embedded credentials/queries/fragments, reject non-canonical IP notations, unwrap IPv4-mapped/NAT64 IPv6 addresses, resolve both `A` and `AAAA` records fail-closed, block all non-global CIDRs (loopback, RFC 1918, CGNAT, link-local, metadata, multicast, reserved) unless explicitly enabled, and disable HTTP redirects (`withoutRedirecting()`) on provider requests.
 - **Provider ToS Compliance:**
   - Respect `ProviderCapabilities` (`supportsParallel`, `supportsAutocomplete`) — public Nominatim must not participate in parallel pools or autocomplete by default.
   - Respect `CachePolicy::maxTtlSeconds` (e.g., LocationIQ free tier 48-hour caching cap) and preserve provider attribution in `GeocodeResult::$attribution`.

@@ -8,7 +8,6 @@ use PHPUnit\Framework\Attributes\Test;
 use Topukhan\Geokit\Contracts\CacheRepositoryInterface;
 use Topukhan\Geokit\Contracts\CircuitBreakerInterface;
 use Topukhan\Geokit\GeokitManager;
-use Topukhan\Geokit\GeokitServiceProvider;
 use Topukhan\Geokit\Services\DriverRegistry;
 use Topukhan\Geokit\Services\GeocodingEngine;
 use Topukhan\Geokit\Services\ResultRanker;
@@ -37,17 +36,19 @@ final class ServiceProviderTest extends TestCase
         $this->assertIsArray($rawConfig['providers']);
         $this->assertNull($rawConfig['providers']['geoapify']['api_key']);
         $this->assertNull($rawConfig['providers']['locationiq']['api_key']);
+        $this->assertNull($rawConfig['providers']['geoapify']['timeout']);
         $this->assertSame('bd', $rawConfig['country_codes']);
         $this->assertSame('fallback', $rawConfig['default_strategy']);
     }
 
     #[Test]
-    public function it_declares_provided_services(): void
+    public function it_merges_nested_configuration_recursively_without_wiping_sibling_defaults(): void
     {
-        $provider = new GeokitServiceProvider($this->app);
-
-        $this->assertContains('geokit', $provider->provides());
-        $this->assertContains(GeokitManager::class, $provider->provides());
-        $this->assertContains(GeocodingEngine::class, $provider->provides());
+        // Even though defineEnvironment only sets selected keys under geokit.providers.geoapify and geokit.cache,
+        // sibling defaults like cache.ttl, cache.prefix, and providers.geoapify.weight must remain intact.
+        $this->assertSame(86400, $this->app['config']->get('geokit.cache.ttl'));
+        $this->assertSame('geokit:v3', $this->app['config']->get('geokit.cache.prefix'));
+        $this->assertSame(1.0, $this->app['config']->get('geokit.providers.geoapify.weight'));
+        $this->assertSame(150.0, $this->app['config']->get('geokit.ranking.deduplication_distance_meters'));
     }
 }

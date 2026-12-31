@@ -6,7 +6,7 @@
 - **Phase 1 — Core Foundation:**
   - Remove hardcoded API keys; unambiguous `country_codes` config (`['bd']` default, `null` for unrestricted/global, per-query override).
   - Decoupled, segregated interfaces (`GeocodingDriverInterface`, `ForwardGeocoderInterface`, `ReverseGeocoderInterface`, `AutocompleteGeocoderInterface`) + `ProviderCapabilities` & `CachePolicy`.
-  - Laravel `Manager`-based `GeokitManager` with `Geokit::extend(...)` custom driver support and optional `AbstractGeocoder` base class.
+  - Decoupled `GeokitManager` + `DriverRegistry` with `Geokit::extend(...)` custom driver support and optional `AbstractGeocoder` base class.
   - Typed exception hierarchy, framework-independent `final readonly` `JsonSerializable` DTOs (with provenance, confidence, attribution, metadata).
   - Fluent Query Builder API (`forward()`, `reverse()`, `autocomplete()`, backward-friendly `search()` shorthand) and SSRF-validated custom Nominatim `base_url`.
   - Laravel 11 / 12 / 13 & PHP 8.2–8.5 compatibility with modern package structure.
