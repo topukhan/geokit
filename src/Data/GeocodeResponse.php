@@ -18,8 +18,8 @@ final readonly class GeocodeResponse implements Countable, JsonSerializable
     public array $failedProviders;
 
     /**
-     * @param  list<GeocodeResult>  $results
-     * @param  list<string>  $failedProviders
+     * @param  array<GeocodeResult>  $results
+     * @param  array<string>  $failedProviders
      * @param  array<string, mixed>  $metadata
      */
     public function __construct(

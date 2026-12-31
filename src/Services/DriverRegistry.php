@@ -16,7 +16,7 @@ use Topukhan\Geokit\Support\ConfigParser;
 
 final class DriverRegistry
 {
-    /** @var array<string, Closure(Container, array<string, mixed>): GeocodingDriverInterface> */
+    /** @var array<string, Closure(Container, array<string, mixed>): mixed> */
     private array $customCreators = [];
 
     /** @var array<string, GeocodingDriverInterface> */
@@ -124,8 +124,12 @@ final class DriverRegistry
     {
         $config = $this->config->get("geokit.providers.{$name}", []);
 
+        if (! is_array($config)) {
+            return [];
+        }
+
         /** @var array<string, mixed> $config */
-        return is_array($config) ? $config : [];
+        return $config;
     }
 
     /**

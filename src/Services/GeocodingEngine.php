@@ -157,6 +157,9 @@ final class GeocodingEngine
         );
     }
 
+    /**
+     * @param  list<string>  $providerNames
+     */
     private function execute(
         Operation $operation,
         string $displayQuery,
@@ -169,7 +172,6 @@ final class GeocodingEngine
         string $cacheKey,
         GeocodeQuery|ReverseGeocodeQuery|AutocompleteQuery $queryDto,
     ): GeocodeResponse {
-        /** @var list<string> $providerNames */
         $startedAt = microtime(true);
 
         $this->events->dispatch(new GeocodingRequested(

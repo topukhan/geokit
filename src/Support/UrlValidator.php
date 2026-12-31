@@ -111,13 +111,6 @@ final class UrlValidator
             return [];
         }
 
-        $ips = [];
-        foreach ($resolved as $ip) {
-            if (is_string($ip)) {
-                $ips[] = $ip;
-            }
-        }
-
-        return $ips;
+        return $resolved;
     }
 }
