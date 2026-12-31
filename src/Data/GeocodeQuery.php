@@ -38,7 +38,8 @@ final readonly class GeocodeQuery
     ) {
         $this->query = trim($query);
         $this->maxResults = max(1, min($maxResults, 50));
-        $this->countryCodes = $countryCodes !== null ? self::normalizeCountryCodes($countryCodes) : null;
+        $normalized = $countryCodes !== null ? self::normalizeCountryCodes($countryCodes) : null;
+        $this->countryCodes = ($normalized !== null && $normalized !== []) ? $normalized : null;
         $this->language = $language !== null && trim($language) !== '' ? strtolower(trim($language)) : null;
         $this->providers = $providers !== null ? array_values(array_unique(array_map('strtolower', $providers))) : null;
     }

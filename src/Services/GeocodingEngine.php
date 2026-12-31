@@ -34,6 +34,7 @@ use Topukhan\Geokit\Exceptions\AllProvidersFailedException;
 use Topukhan\Geokit\Exceptions\ProviderException;
 use Topukhan\Geokit\Exceptions\ProviderTimeoutException;
 use Topukhan\Geokit\Exceptions\RateLimitExceededException;
+use Topukhan\Geokit\Support\SecretRedactor;
 
 final class GeocodingEngine
 {
@@ -71,6 +72,7 @@ final class GeocodingEngine
             maxResults: $query->maxResults,
             strategy: $strategy,
             providers: $providerNames,
+            options: $query->options,
         );
 
         return $this->execute(
@@ -100,6 +102,7 @@ final class GeocodingEngine
             maxResults: $query->maxResults,
             strategy: $strategy,
             providers: $providerNames,
+            options: $query->options,
         );
 
         return $this->execute(
@@ -141,6 +144,7 @@ final class GeocodingEngine
             maxResults: $query->maxResults,
             strategy: $strategy,
             providers: $providerNames,
+            options: $query->options,
         );
 
         return $this->execute(
@@ -248,9 +252,59 @@ final class GeocodingEngine
         string $cacheKey,
         GeocodeQuery|ReverseGeocodeQuery|AutocompleteQuery $queryDto,
     ): GeocodeResponse {
-        $eligibleDrivers = [];
+        if ($strategy === Strategy::Parallel) {
+            return $this->runParallel(
+                providerNames: $providerNames,
+                operation: $operation,
+                displayQuery: $displayQuery,
+                rankingQuery: $rankingQuery,
+                maxResults: $maxResults,
+                useCache: $useCache,
+                throwOnFailure: $throwOnFailure,
+                cacheKey: $cacheKey,
+                queryDto: $queryDto,
+            );
+        }
+
+        return $this->runFallback(
+            providerNames: $providerNames,
+            operation: $operation,
+            displayQuery: $displayQuery,
+            rankingQuery: $rankingQuery,
+            maxResults: $maxResults,
+            useCache: $useCache,
+            throwOnFailure: $throwOnFailure,
+            cacheKey: $cacheKey,
+            queryDto: $queryDto,
+        );
+    }
+
+    /**
+     * Lazily resolves drivers and checks circuit breakers per provider so short-circuiting
+     * never leaks HALF_OPEN probe locks or triggers unnecessary cold-start DNS checks.
+     *
+     * @param  list<string>  $providerNames
+     */
+    private function runFallback(
+        array $providerNames,
+        Operation $operation,
+        string $displayQuery,
+        string $rankingQuery,
+        int $maxResults,
+        bool $useCache,
+        bool $throwOnFailure,
+        string $cacheKey,
+        GeocodeQuery|ReverseGeocodeQuery|AutocompleteQuery $queryDto,
+    ): GeocodeResponse {
         $failedProviders = [];
+        $skippedUnconfigured = [];
+        $attemptedProviders = [];
         $errors = [];
+        $winningResults = [];
+        $contributingDrivers = [];
+        $hadSuccessfulProvider = false;
+        $usedFallback = false;
+        $configuredCandidateIndex = 0;
 
         foreach ($providerNames as $name) {
             if (! $this->registry->has($name)) {
@@ -260,11 +314,18 @@ final class GeocodingEngine
                 continue;
             }
 
-            $driver = $this->registry->resolve($name);
+            try {
+                $driver = $this->registry->resolve($name);
+            } catch (Throwable $exception) {
+                $reason = SecretRedactor::redact($exception->getMessage());
+                $failedProviders[] = $name;
+                $errors[$name] = $reason;
+
+                continue;
+            }
 
             if (! $driver->isConfigured()) {
-                $failedProviders[] = $name;
-                $errors[$name] = "Driver [{$name}] is not configured.";
+                $skippedUnconfigured[] = $name;
 
                 continue;
             }
@@ -273,6 +334,8 @@ final class GeocodingEngine
                 continue;
             }
 
+            $currentCandidateIndex = $configuredCandidateIndex++;
+
             if (! $this->circuitBreaker->allowRequest($name)) {
                 $failedProviders[] = $name;
                 $errors[$name] = "Driver [{$name}] circuit breaker is open.";
@@ -280,93 +343,7 @@ final class GeocodingEngine
                 continue;
             }
 
-            $eligibleDrivers[] = $driver;
-        }
-
-        if ($eligibleDrivers === []) {
-            if ($errors !== []) {
-                $this->events->dispatch(new GeocodingFailed($operation, $displayQuery, $errors));
-
-                if ($throwOnFailure) {
-                    throw new AllProvidersFailedException($errors);
-                }
-            }
-
-            return new GeocodeResponse(
-                query: $displayQuery,
-                results: [],
-                usedFallback: false,
-                failedProviders: $failedProviders,
-                operation: $operation,
-                strategy: $strategy,
-            );
-        }
-
-        if ($strategy === Strategy::Parallel) {
-            $parallelDrivers = array_values(array_filter(
-                $eligibleDrivers,
-                static fn (GeocodingDriverInterface $driver): bool => $driver->capabilities()->supportsParallel,
-            ));
-
-            if ($parallelDrivers !== []) {
-                return $this->runParallel(
-                    drivers: $parallelDrivers,
-                    operation: $operation,
-                    displayQuery: $displayQuery,
-                    rankingQuery: $rankingQuery,
-                    maxResults: $maxResults,
-                    initialFailedProviders: $failedProviders,
-                    initialErrors: $errors,
-                    useCache: $useCache,
-                    throwOnFailure: $throwOnFailure,
-                    cacheKey: $cacheKey,
-                    queryDto: $queryDto,
-                );
-            }
-        }
-
-        return $this->runFallback(
-            drivers: $eligibleDrivers,
-            operation: $operation,
-            displayQuery: $displayQuery,
-            rankingQuery: $rankingQuery,
-            maxResults: $maxResults,
-            initialFailedProviders: $failedProviders,
-            initialErrors: $errors,
-            useCache: $useCache,
-            throwOnFailure: $throwOnFailure,
-            cacheKey: $cacheKey,
-            queryDto: $queryDto,
-        );
-    }
-
-    /**
-     * @param  list<GeocodingDriverInterface>  $drivers
-     * @param  list<string>  $initialFailedProviders
-     * @param  array<string, string>  $initialErrors
-     */
-    private function runFallback(
-        array $drivers,
-        Operation $operation,
-        string $displayQuery,
-        string $rankingQuery,
-        int $maxResults,
-        array $initialFailedProviders,
-        array $initialErrors,
-        bool $useCache,
-        bool $throwOnFailure,
-        string $cacheKey,
-        GeocodeQuery|ReverseGeocodeQuery|AutocompleteQuery $queryDto,
-    ): GeocodeResponse {
-        $failedProviders = $initialFailedProviders;
-        $errors = $initialErrors;
-        $winningResults = [];
-        $contributingDrivers = [];
-        $hadSuccessfulProvider = false;
-        $usedFallback = false;
-
-        foreach ($drivers as $index => $driver) {
-            $name = $driver->getName();
+            $attemptedProviders[] = $name;
 
             try {
                 $results = $this->invokeDriver($driver, $operation, $queryDto);
@@ -376,7 +353,7 @@ final class GeocodingEngine
                 if ($results !== []) {
                     $winningResults = $results;
                     $contributingDrivers[] = $driver;
-                    $usedFallback = $index > 0 || $initialFailedProviders !== [];
+                    $usedFallback = $currentCandidateIndex > 0 || $failedProviders !== [];
 
                     break;
                 }
@@ -385,11 +362,19 @@ final class GeocodingEngine
             }
         }
 
-        if (! $hadSuccessfulProvider && $errors !== []) {
-            $this->events->dispatch(new GeocodingFailed($operation, $displayQuery, $errors));
+        if (! $hadSuccessfulProvider) {
+            if ($errors === [] && $skippedUnconfigured !== []) {
+                foreach ($skippedUnconfigured as $skipped) {
+                    $errors[$skipped] = "Driver [{$skipped}] is not configured.";
+                }
+            }
 
-            if ($throwOnFailure) {
-                throw new AllProvidersFailedException($errors);
+            if ($errors !== []) {
+                $this->events->dispatch(new GeocodingFailed($operation, $displayQuery, $errors));
+
+                if ($throwOnFailure) {
+                    throw new AllProvidersFailedException($errors);
+                }
             }
         }
 
@@ -413,11 +398,13 @@ final class GeocodingEngine
             strategy: Strategy::Fallback,
             cached: false,
             metadata: [
-                'providers_attempted' => array_map(static fn (GeocodingDriverInterface $d): string => $d->getName(), $drivers),
+                'providers_attempted' => $attemptedProviders,
+                'skipped_providers' => $skippedUnconfigured,
             ],
         );
 
-        if ($hadSuccessfulProvider) {
+        // Avoid caching degraded fallback responses so recovery is reflected promptly.
+        if ($hadSuccessfulProvider && $failedProviders === []) {
             $this->storeInCache($cacheKey, $response, $contributingDrivers, $useCache);
         }
 
@@ -425,27 +412,91 @@ final class GeocodingEngine
     }
 
     /**
-     * @param  list<GeocodingDriverInterface>  $drivers
-     * @param  list<string>  $initialFailedProviders
-     * @param  array<string, string>  $initialErrors
+     * @param  list<string>  $providerNames
      */
     private function runParallel(
-        array $drivers,
+        array $providerNames,
         Operation $operation,
         string $displayQuery,
         string $rankingQuery,
         int $maxResults,
-        array $initialFailedProviders,
-        array $initialErrors,
         bool $useCache,
         bool $throwOnFailure,
         string $cacheKey,
         GeocodeQuery|ReverseGeocodeQuery|AutocompleteQuery $queryDto,
     ): GeocodeResponse {
-        $failedProviders = $initialFailedProviders;
-        $errors = $initialErrors;
+        $failedProviders = [];
+        $skippedUnconfigured = [];
+        $errors = [];
+
+        /** @var list<GeocodingDriverInterface> $parallelCandidates */
+        $parallelCandidates = [];
+        /** @var list<string> $fallbackCandidateNames */
+        $fallbackCandidateNames = [];
+
+        foreach ($providerNames as $name) {
+            if (! $this->registry->has($name)) {
+                $failedProviders[] = $name;
+                $errors[$name] = "Driver [{$name}] is not registered.";
+
+                continue;
+            }
+
+            try {
+                $driver = $this->registry->resolve($name);
+            } catch (Throwable $exception) {
+                $failedProviders[] = $name;
+                $errors[$name] = SecretRedactor::redact($exception->getMessage());
+
+                continue;
+            }
+
+            if (! $driver->isConfigured()) {
+                $skippedUnconfigured[] = $name;
+
+                continue;
+            }
+
+            if (! $this->supportsOperation($driver, $operation)) {
+                continue;
+            }
+
+            $fallbackCandidateNames[] = $name;
+
+            if (! $driver->capabilities()->supportsParallel) {
+                continue;
+            }
+
+            // Check circuit breaker ONLY after verifying operation + parallel support to avoid leaking probe locks.
+            if (! $this->circuitBreaker->allowRequest($name)) {
+                $failedProviders[] = $name;
+                $errors[$name] = "Driver [{$name}] circuit breaker is open.";
+
+                continue;
+            }
+
+            $parallelCandidates[] = $driver;
+        }
+
+        // If no candidate supports parallel execution (e.g., public Nominatim only), fall back cleanly.
+        if ($parallelCandidates === [] && $fallbackCandidateNames !== [] && $failedProviders === []) {
+            return $this->runFallback(
+                providerNames: $fallbackCandidateNames,
+                operation: $operation,
+                displayQuery: $displayQuery,
+                rankingQuery: $rankingQuery,
+                maxResults: $maxResults,
+                useCache: $useCache,
+                throwOnFailure: $throwOnFailure,
+                cacheKey: $cacheKey,
+                queryDto: $queryDto,
+            );
+        }
+
         $allResults = [];
         $contributingDrivers = [];
+        $succeededProviders = [];
+        $attemptedProviders = [];
         $hadSuccessfulProvider = false;
 
         /** @var array<string, array{driver: PoolableGeocoderInterface, request: ProviderRequest}> $poolable */
@@ -453,7 +504,7 @@ final class GeocodingEngine
         /** @var list<GeocodingDriverInterface> $nonPoolable */
         $nonPoolable = [];
 
-        foreach ($drivers as $driver) {
+        foreach ($parallelCandidates as $driver) {
             if ($driver instanceof PoolableGeocoderInterface) {
                 $request = $this->preparePoolRequest($driver, $operation, $queryDto);
                 if ($request !== null) {
@@ -461,9 +512,11 @@ final class GeocodingEngine
                         'driver' => $driver,
                         'request' => $request,
                     ];
-
-                    continue;
+                } else {
+                    $this->circuitBreaker->releaseProbe($driver->getName());
                 }
+
+                continue;
             }
 
             $nonPoolable[] = $driver;
@@ -475,24 +528,30 @@ final class GeocodingEngine
 
                 foreach ($poolable as $name => $entry) {
                     $req = $entry['request'];
-                    $requests[] = $pool->as($name)
+                    $method = strtoupper(trim($req->method));
+                    $pending = $pool->as($name)
                         ->timeout($req->timeout)
-                        ->withHeaders($req->headers)
-                        ->get($req->url, $req->query);
+                        ->withoutRedirecting()
+                        ->withHeaders($req->headers);
+
+                    $requests[] = $method === 'GET'
+                        ? $pending->get($req->url, $req->query)
+                        : $pending->send($method, $req->url, ['query' => $req->query]);
                 }
 
                 return $requests;
             });
 
             foreach ($poolable as $name => $entry) {
+                $attemptedProviders[] = $name;
                 $poolResponse = $poolResponses[$name] ?? null;
 
                 try {
                     if ($poolResponse instanceof ConnectionException) {
+                        // Never attach raw ConnectionException as $previous (may contain URL query API keys).
                         throw new ProviderTimeoutException(
                             providerName: $name,
                             message: sprintf('Provider [%s] request timed out or failed to connect.', $name),
-                            previous: $poolResponse,
                         );
                     }
 
@@ -500,7 +559,6 @@ final class GeocodingEngine
                         throw new ProviderException(
                             providerName: $name,
                             message: sprintf('Provider [%s] parallel transport failure.', $name),
-                            previous: $poolResponse,
                         );
                     }
 
@@ -514,6 +572,7 @@ final class GeocodingEngine
                     $results = $this->parsePoolResponse($entry['driver'], $poolResponse, $operation, $queryDto);
                     $this->circuitBreaker->recordSuccess($name);
                     $hadSuccessfulProvider = true;
+                    $succeededProviders[] = $name;
 
                     if ($results !== []) {
                         $allResults = array_merge($allResults, $results);
@@ -528,11 +587,13 @@ final class GeocodingEngine
         // Gracefully execute any custom non-poolable drivers.
         foreach ($nonPoolable as $driver) {
             $name = $driver->getName();
+            $attemptedProviders[] = $name;
 
             try {
                 $results = $this->invokeDriver($driver, $operation, $queryDto);
                 $this->circuitBreaker->recordSuccess($name);
                 $hadSuccessfulProvider = true;
+                $succeededProviders[] = $name;
 
                 if ($results !== []) {
                     $allResults = array_merge($allResults, $results);
@@ -543,11 +604,19 @@ final class GeocodingEngine
             }
         }
 
-        if (! $hadSuccessfulProvider && $errors !== []) {
-            $this->events->dispatch(new GeocodingFailed($operation, $displayQuery, $errors));
+        if (! $hadSuccessfulProvider) {
+            if ($errors === [] && $skippedUnconfigured !== []) {
+                foreach ($skippedUnconfigured as $skipped) {
+                    $errors[$skipped] = "Driver [{$skipped}] is not configured.";
+                }
+            }
 
-            if ($throwOnFailure) {
-                throw new AllProvidersFailedException($errors);
+            if ($errors !== []) {
+                $this->events->dispatch(new GeocodingFailed($operation, $displayQuery, $errors));
+
+                if ($throwOnFailure) {
+                    throw new AllProvidersFailedException($errors);
+                }
             }
         }
 
@@ -573,12 +642,14 @@ final class GeocodingEngine
             strategy: Strategy::Parallel,
             cached: false,
             metadata: [
-                'providers_attempted' => array_map(static fn (GeocodingDriverInterface $d): string => $d->getName(), $drivers),
-                'providers_succeeded' => array_keys($contributingDrivers),
+                'providers_attempted' => $attemptedProviders,
+                'providers_succeeded' => $succeededProviders,
+                'skipped_providers' => $skippedUnconfigured,
             ],
         );
 
-        if ($hadSuccessfulProvider) {
+        // Avoid caching degraded partial-parallel responses so full consensus returns once providers recover.
+        if ($hadSuccessfulProvider && $failedProviders === []) {
             $this->storeInCache($cacheKey, $response, $contributingList, $useCache);
         }
 
@@ -596,7 +667,7 @@ final class GeocodingEngine
         array &$failedProviders,
         array &$errors,
     ): void {
-        $reason = $exception->getMessage();
+        $reason = SecretRedactor::redact($exception->getMessage());
         $statusCode = $exception instanceof ProviderException ? $exception->statusCode : null;
         $shouldTrip = $exception instanceof ProviderException ? $exception->shouldTripCircuit : true;
         $isRateLimit = $exception instanceof ProviderException ? $exception->isRateLimit : false;
@@ -604,6 +675,9 @@ final class GeocodingEngine
 
         if ($shouldTrip) {
             $this->circuitBreaker->recordFailure($providerName, $reason, $isRateLimit, $retryAfter);
+        } else {
+            // Release any HALF_OPEN probe lock on non-tripping client validation errors (e.g. HTTP 400).
+            $this->circuitBreaker->releaseProbe($providerName);
         }
 
         $failedProviders[] = $providerName;
@@ -728,6 +802,7 @@ final class GeocodingEngine
     /**
      * @param  list<string>|null  $countryCodes
      * @param  list<string>  $providers
+     * @param  array<string, mixed>  $options
      */
     private function buildCacheKey(
         Operation $operation,
@@ -737,18 +812,41 @@ final class GeocodingEngine
         int $maxResults,
         Strategy $strategy,
         array $providers,
+        array $options = [],
     ): string {
+        $normalizedCountries = ($countryCodes === null || $countryCodes === [])
+            ? '*'
+            : implode(',', $countryCodes);
+
         $payload = [
             'op' => $operation->value,
             'id' => $identifier,
-            'cc' => $countryCodes === null ? '*' : implode(',', $countryCodes),
+            'cc' => $normalizedCountries,
             'lang' => $language ?? '',
             'limit' => $maxResults,
             'strategy' => $strategy->value,
             'providers' => implode(',', $providers),
+            'options' => $this->sortRecursive($options),
         ];
 
         return $operation->value.':'.hash('sha256', (string) json_encode($payload, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * @param  array<mixed>  $array
+     * @return array<mixed>
+     */
+    private function sortRecursive(array $array): array
+    {
+        ksort($array);
+
+        foreach ($array as $key => $value) {
+            if (is_array($value)) {
+                $array[$key] = $this->sortRecursive($value);
+            }
+        }
+
+        return $array;
     }
 
     private function defaultStrategy(): Strategy

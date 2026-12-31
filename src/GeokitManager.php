@@ -11,6 +11,7 @@ use Topukhan\Geokit\Contracts\CacheRepositoryInterface;
 use Topukhan\Geokit\Contracts\CircuitBreakerInterface;
 use Topukhan\Geokit\Contracts\GeocodingDriverInterface;
 use Topukhan\Geokit\Data\GeocodeResponse;
+use Topukhan\Geokit\Data\ProviderCapabilities;
 use Topukhan\Geokit\Data\ProviderHealth;
 use Topukhan\Geokit\Enums\CircuitState;
 use Topukhan\Geokit\Services\DriverRegistry;
@@ -19,6 +20,7 @@ use Topukhan\Geokit\Support\ConfigParser;
 use Topukhan\Geokit\Support\PendingAutocompleteQuery;
 use Topukhan\Geokit\Support\PendingGeocodeQuery;
 use Topukhan\Geokit\Support\PendingReverseQuery;
+use Topukhan\Geokit\Support\SecretRedactor;
 
 final class GeokitManager
 {
@@ -118,9 +120,31 @@ final class GeokitManager
                 continue;
             }
 
-            $driver = $this->registry->resolve($name);
-            $configured = $driver->isConfigured();
             $snapshot = $this->circuitBreaker->snapshot($name);
+
+            try {
+                $driver = $this->registry->resolve($name);
+            } catch (\Throwable $exception) {
+                $report[$name] = new ProviderHealth(
+                    provider: $name,
+                    configured: false,
+                    available: false,
+                    circuitState: $snapshot['state'],
+                    capabilities: new ProviderCapabilities(
+                        supportsForward: false,
+                        supportsReverse: false,
+                        supportsAutocomplete: false,
+                        supportsParallel: false,
+                    ),
+                    failureCount: $snapshot['failure_count'],
+                    lastFailure: SecretRedactor::redact($exception->getMessage()),
+                    lastFailureAt: $snapshot['last_failure_at'],
+                );
+
+                continue;
+            }
+
+            $configured = $driver->isConfigured();
             $circuitState = $snapshot['state'];
 
             $report[$name] = new ProviderHealth(

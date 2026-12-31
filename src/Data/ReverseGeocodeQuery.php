@@ -31,12 +31,12 @@ final readonly class ReverseGeocodeQuery
         public ?bool $throwOnFailure = null,
         public array $options = [],
     ) {
-        if ($latitude < -90.0 || $latitude > 90.0) {
-            throw new InvalidConfigurationException('Latitude must be between -90 and 90 degrees.');
+        if (! is_finite($latitude) || $latitude < -90.0 || $latitude > 90.0) {
+            throw new InvalidConfigurationException('Latitude must be a finite number between -90 and 90 degrees.');
         }
 
-        if ($longitude < -180.0 || $longitude > 180.0) {
-            throw new InvalidConfigurationException('Longitude must be between -180 and 180 degrees.');
+        if (! is_finite($longitude) || $longitude < -180.0 || $longitude > 180.0) {
+            throw new InvalidConfigurationException('Longitude must be a finite number between -180 and 180 degrees.');
         }
 
         $this->maxResults = max(1, min($maxResults, 20));
@@ -46,12 +46,18 @@ final readonly class ReverseGeocodeQuery
 
     public function formattedCoordinates(): string
     {
-        return sprintf('%.6f,%.6f', $this->latitude, $this->longitude);
+        $lat = round($this->latitude, 6) + 0.0;
+        $lng = round($this->longitude, 6) + 0.0;
+
+        return sprintf('%.6f,%.6f', $lat, $lng);
     }
 
     public function cacheBucketKey(): string
     {
         // 5 decimal places (~1.1m precision) improves cache hit rate while preserving address accuracy.
-        return sprintf('%.5f,%.5f', $this->latitude, $this->longitude);
+        $lat = round($this->latitude, 5) + 0.0;
+        $lng = round($this->longitude, 5) + 0.0;
+
+        return sprintf('%.5f,%.5f', $lat, $lng);
     }
 }

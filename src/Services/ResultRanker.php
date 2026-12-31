@@ -33,7 +33,7 @@ final class ResultRanker
     ) {}
 
     /**
-     * Cluster nearby duplicates, preserve provenance, score deterministically, and sort best-first.
+     * Cluster nearby duplicates across providers, preserve provenance, score deterministically, and sort best-first.
      *
      * @param  list<GeocodeResult>  $results
      * @param  array<string, float>  $providerWeights
@@ -50,9 +50,13 @@ final class ResultRanker
             return [];
         }
 
-        $clusters = $this->clusterResults($results);
+        $clusters = $this->clusterResults($results, $contributingProviderCount);
         $queryTokens = $isCoordinateQuery ? [] : $this->tokenize($query);
-        $weightSum = $this->agreementWeight + $this->completenessWeight + $this->relevanceWeight + $this->providerWeight;
+
+        // Exclude agreementWeight from normalization when only a single provider contributed
+        // so fallback results can normalize across [0.0, 1.0] instead of capping at 0.70.
+        $effectiveAgreementWeight = $contributingProviderCount > 1 ? $this->agreementWeight : 0.0;
+        $weightSum = $effectiveAgreementWeight + $this->completenessWeight + $this->relevanceWeight + $this->providerWeight;
         $normFactor = $weightSum > 0.0 ? $weightSum : 1.0;
 
         $ranked = [];
@@ -68,8 +72,8 @@ final class ResultRanker
                 }
 
                 foreach ($candidate->components as $key => $value) {
-                    if (! isset($mergedComponents[$key]) && $value !== '') {
-                        $mergedComponents[$key] = $value;
+                    if (trim($mergedComponents[$key] ?? '') === '' && trim($value) !== '') {
+                        $mergedComponents[$key] = trim($value);
                     }
                 }
             }
@@ -82,11 +86,11 @@ final class ResultRanker
 
             $completenessScore = $this->completenessScore($primary->formatted, $mergedComponents);
             $relevanceScore = $isCoordinateQuery
-                ? ($primary->formatted !== '' ? 1.0 : 0.0)
+                ? (trim($primary->formatted) !== '' ? 1.0 : 0.0)
                 : $this->relevanceScore($queryTokens, $primary->formatted, $mergedComponents);
             $provScore = max(0.0, min(1.0, $providerWeights[$primary->provider] ?? 0.5));
 
-            $weightedAgreement = ($agreementScore * $this->agreementWeight) / $normFactor;
+            $weightedAgreement = ($agreementScore * $effectiveAgreementWeight) / $normFactor;
             $weightedCompleteness = ($completenessScore * $this->completenessWeight) / $normFactor;
             $weightedRelevance = ($relevanceScore * $this->relevanceWeight) / $normFactor;
             $weightedProvider = ($provScore * $this->providerWeight) / $normFactor;
@@ -123,7 +127,22 @@ final class ResultRanker
                 return $weightDiff;
             }
 
-            return strcmp($a->formatted, $b->formatted);
+            $formattedDiff = strcmp($a->formatted, $b->formatted);
+            if ($formattedDiff !== 0) {
+                return $formattedDiff;
+            }
+
+            $providerDiff = strcmp($a->provider, $b->provider);
+            if ($providerDiff !== 0) {
+                return $providerDiff;
+            }
+
+            $latDiff = $a->lat <=> $b->lat;
+            if ($latDiff !== 0) {
+                return $latDiff;
+            }
+
+            return $a->lng <=> $b->lng;
         });
 
         return $ranked;
@@ -146,10 +165,12 @@ final class ResultRanker
     }
 
     /**
+     * Cluster nearby results across distinct providers without collapsing distinct nearby POIs from the same provider.
+     *
      * @param  list<GeocodeResult>  $results
      * @return list<list<GeocodeResult>>
      */
-    private function clusterResults(array $results): array
+    private function clusterResults(array $results, int $contributingProviderCount): array
     {
         if ($this->deduplicationDistanceMeters <= 0.0) {
             return array_map(static fn (GeocodeResult $r): array => [$r], $results);
@@ -163,6 +184,18 @@ final class ResultRanker
 
             foreach ($clusters as $index => $cluster) {
                 $anchor = $cluster[0];
+                $sameProvider = $this->clusterContainsProvider($cluster, $result->provider);
+
+                // Never merge distinct nearby locations from the same provider unless they are exact duplicates.
+                if ($sameProvider || $contributingProviderCount <= 1) {
+                    if ($this->isExactDuplicate($anchor, $result)) {
+                        $matchedIndex = $index;
+                        break;
+                    }
+
+                    continue;
+                }
+
                 if ($this->distanceMeters($anchor->lat, $anchor->lng, $result->lat, $result->lng) <= $this->deduplicationDistanceMeters) {
                     $matchedIndex = $index;
                     break;
@@ -181,6 +214,27 @@ final class ResultRanker
 
     /**
      * @param  list<GeocodeResult>  $cluster
+     */
+    private function clusterContainsProvider(array $cluster, string $provider): bool
+    {
+        foreach ($cluster as $item) {
+            if ($item->provider === $provider) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function isExactDuplicate(GeocodeResult $a, GeocodeResult $b): bool
+    {
+        return abs($a->lat - $b->lat) < 0.00001
+            && abs($a->lng - $b->lng) < 0.00001
+            && mb_strtolower(trim($a->formatted)) === mb_strtolower(trim($b->formatted));
+    }
+
+    /**
+     * @param  list<GeocodeResult>  $cluster
      * @param  list<string>  $queryTokens
      * @param  array<string, float>  $providerWeights
      */
@@ -193,12 +247,17 @@ final class ResultRanker
         $best = $cluster[0];
         $bestScore = -1.0;
 
+        $subSum = $this->completenessWeight + $this->relevanceWeight + $this->providerWeight;
+        $norm = $subSum > 0.0 ? $subSum : 1.0;
+
         foreach ($cluster as $candidate) {
             $comp = $this->completenessScore($candidate->formatted, $candidate->components);
-            $rel = $isCoordinateQuery ? 1.0 : $this->relevanceScore($queryTokens, $candidate->formatted, $candidate->components);
+            $rel = $isCoordinateQuery
+                ? (trim($candidate->formatted) !== '' ? 1.0 : 0.0)
+                : $this->relevanceScore($queryTokens, $candidate->formatted, $candidate->components);
             $prov = max(0.0, min(1.0, $providerWeights[$candidate->provider] ?? 0.5));
 
-            $score = ($comp * 0.45) + ($rel * 0.35) + ($prov * 0.20);
+            $score = (($comp * $this->completenessWeight) + ($rel * $this->relevanceWeight) + ($prov * $this->providerWeight)) / $norm;
 
             if ($score > $bestScore) {
                 $bestScore = $score;
@@ -233,7 +292,7 @@ final class ResultRanker
     private function relevanceScore(array $queryTokens, string $formatted, array $components): float
     {
         if ($queryTokens === []) {
-            return $formatted !== '' ? 1.0 : 0.0;
+            return trim($formatted) !== '' ? 1.0 : 0.0;
         }
 
         $haystack = mb_strtolower($formatted.' '.implode(' ', $components));
@@ -260,12 +319,17 @@ final class ResultRanker
         }
 
         $tokens = [];
+        $fallbackSingleChar = [];
+
         foreach ($parts as $part) {
-            if (mb_strlen($part) >= 2) {
+            $len = mb_strlen($part);
+            if ($len >= 2) {
                 $tokens[] = $part;
+            } elseif ($len === 1) {
+                $fallbackSingleChar[] = $part;
             }
         }
 
-        return array_values(array_unique($tokens));
+        return array_values(array_unique($tokens !== [] ? $tokens : $fallbackSingleChar));
     }
 }

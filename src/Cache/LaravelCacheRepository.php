@@ -77,9 +77,17 @@ final class LaravelCacheRepository implements CacheRepositoryInterface
     {
         $repo = $this->repository();
         $genKey = $this->generationKey();
-        $current = $this->generation();
 
-        $repo->forever($genKey, $current + 1);
+        if (! $repo->has($genKey)) {
+            $repo->forever($genKey, 2);
+
+            return;
+        }
+
+        $incremented = $repo->increment($genKey);
+        if ($incremented === false) {
+            $repo->forever($genKey, $this->generation() + 1);
+        }
     }
 
     public function generation(): int

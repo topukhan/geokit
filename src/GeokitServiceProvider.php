@@ -23,7 +23,7 @@ final class GeokitServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        $this->mergeConfigFrom(__DIR__.'/../config/geokit.php', 'geokit');
+        $this->mergeConfigRecursively(__DIR__.'/../config/geokit.php', 'geokit');
 
         $this->app->singleton(CacheRepositoryInterface::class, static function ($app): CacheRepositoryInterface {
             /** @var ConfigRepository $config */
@@ -139,19 +139,52 @@ final class GeokitServiceProvider extends ServiceProvider
         }
     }
 
-    /**
-     * @return list<string>
-     */
-    public function provides(): array
+    private function mergeConfigRecursively(string $path, string $key): void
     {
-        return [
-            CacheRepositoryInterface::class,
-            CircuitBreakerInterface::class,
-            DriverRegistry::class,
-            ResultRanker::class,
-            GeocodingEngine::class,
-            GeokitManager::class,
-            'geokit',
-        ];
+        /** @var ConfigRepository $config */
+        $config = $this->app->make(ConfigRepository::class);
+
+        $defaults = require $path;
+        $existing = $config->get($key, []);
+
+        if (! is_array($defaults)) {
+            return;
+        }
+
+        if (! is_array($existing)) {
+            $config->set($key, $defaults);
+
+            return;
+        }
+
+        $config->set($key, $this->mergeArrays($defaults, $existing));
+    }
+
+    /**
+     * Recursively merge associative config arrays while replacing list values cleanly.
+     *
+     * @param  array<mixed>  $defaults
+     * @param  array<mixed>  $overrides
+     * @return array<mixed>
+     */
+    private function mergeArrays(array $defaults, array $overrides): array
+    {
+        $merged = $defaults;
+
+        foreach ($overrides as $k => $value) {
+            if (
+                is_array($value)
+                && isset($merged[$k])
+                && is_array($merged[$k])
+                && ! array_is_list($value)
+                && ! array_is_list($merged[$k])
+            ) {
+                $merged[$k] = $this->mergeArrays($merged[$k], $value);
+            } else {
+                $merged[$k] = $value;
+            }
+        }
+
+        return $merged;
     }
 }

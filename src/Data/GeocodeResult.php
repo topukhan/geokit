@@ -122,10 +122,10 @@ final readonly class GeocodeResult implements JsonSerializable
         $metadata = isset($data['metadata']) && is_array($data['metadata']) ? $data['metadata'] : [];
 
         return new self(
-            provider: (string) ($data['provider'] ?? ''),
-            formatted: (string) ($data['formatted'] ?? ''),
-            lat: (float) ($data['lat'] ?? 0.0),
-            lng: (float) ($data['lng'] ?? 0.0),
+            provider: is_string($data['provider'] ?? null) ? $data['provider'] : '',
+            formatted: is_string($data['formatted'] ?? null) ? $data['formatted'] : '',
+            lat: is_numeric($data['lat'] ?? null) ? (float) $data['lat'] : 0.0,
+            lng: is_numeric($data['lng'] ?? null) ? (float) $data['lng'] : 0.0,
             components: $components,
             placeId: isset($data['place_id']) && is_string($data['place_id']) ? $data['place_id'] : null,
             resultType: isset($data['result_type']) && is_string($data['result_type']) ? $data['result_type'] : null,

@@ -78,7 +78,7 @@ return [
     'providers' => [
         'geoapify' => [
             'api_key' => env('GEOKIT_GEOAPIFY_KEY'),
-            'timeout' => (int) env('GEOKIT_GEOAPIFY_TIMEOUT', env('GEOKIT_TIMEOUT', 10)),
+            'timeout' => env('GEOKIT_GEOAPIFY_TIMEOUT') !== null ? (int) env('GEOKIT_GEOAPIFY_TIMEOUT') : null,
             'weight' => 1.0,
             'parallel' => true,
             'max_cache_ttl' => null,
@@ -87,7 +87,7 @@ return [
         'locationiq' => [
             'api_key' => env('GEOKIT_LOCATIONIQ_KEY'),
             'region' => env('GEOKIT_LOCATIONIQ_REGION', 'us'), // 'us' or 'eu'
-            'timeout' => (int) env('GEOKIT_LOCATIONIQ_TIMEOUT', env('GEOKIT_TIMEOUT', 10)),
+            'timeout' => env('GEOKIT_LOCATIONIQ_TIMEOUT') !== null ? (int) env('GEOKIT_LOCATIONIQ_TIMEOUT') : null,
             'weight' => 0.9,
             'parallel' => true,
             // LocationIQ free tier allows caching responses for up to 48 hours.
@@ -98,7 +98,7 @@ return [
             'base_url' => env('GEOKIT_NOMINATIM_BASE_URL', 'https://nominatim.openstreetmap.org'),
             'allow_private_base_url' => (bool) env('GEOKIT_NOMINATIM_ALLOW_PRIVATE_URL', false),
             'user_agent' => env('GEOKIT_USER_AGENT', 'Geokit Laravel Package/3.0'),
-            'timeout' => (int) env('GEOKIT_NOMINATIM_TIMEOUT', env('GEOKIT_TIMEOUT', 10)),
+            'timeout' => env('GEOKIT_NOMINATIM_TIMEOUT') !== null ? (int) env('GEOKIT_NOMINATIM_TIMEOUT') : null,
             'weight' => 0.75,
             // Null defaults to false on public OSM Nominatim (1 req/sec ToS) and true on self-hosted URLs.
             'parallel' => null,

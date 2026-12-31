@@ -43,7 +43,11 @@ final class ConfigParser
 
             $clean = strtolower(trim($item));
 
-            if ($clean === '' || $clean === '*' || $clean === 'global') {
+            if ($clean === '') {
+                continue;
+            }
+
+            if ($clean === '*' || $clean === 'global' || $clean === 'null') {
                 return null;
             }
 

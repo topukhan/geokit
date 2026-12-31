@@ -8,6 +8,7 @@ use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\Repository as CacheStoreRepository;
 use Topukhan\Geokit\Contracts\CircuitBreakerInterface;
 use Topukhan\Geokit\Enums\CircuitState;
+use Topukhan\Geokit\Support\SecretRedactor;
 
 final class CacheCircuitBreaker implements CircuitBreakerInterface
 {
@@ -66,7 +67,10 @@ final class CacheCircuitBreaker implements CircuitBreakerInterface
             return;
         }
 
-        $this->repository()->forget($this->probeKey($provider));
+        $record = $this->readRecord($provider);
+        if ($this->resolveEffectiveState($record) === CircuitState::HalfOpen) {
+            $this->repository()->forget($this->probeKey($provider));
+        }
 
         $this->writeRecord($provider, [
             'state' => CircuitState::Closed->value,
@@ -88,27 +92,48 @@ final class CacheCircuitBreaker implements CircuitBreakerInterface
             return;
         }
 
-        $this->repository()->forget($this->probeKey($provider));
-
         $record = $this->readRecord($provider);
         $currentState = $this->resolveEffectiveState($record);
+
+        if ($currentState === CircuitState::HalfOpen) {
+            $this->repository()->forget($this->probeKey($provider));
+        }
+
         $failureCount = $record['failure_count'] + 1;
-        $sanitizedReason = $this->sanitizeReason($reason);
+        $sanitizedReason = SecretRedactor::redact($reason);
         $now = time();
         $nowIso = gmdate(DATE_ATOM, $now);
 
-        $cooldown = $isRateLimit
+        $requestedCooldown = $isRateLimit
             ? max(1, $retryAfterSeconds ?? $this->rateLimitCooldownSeconds)
             : max(1, $this->cooldownSeconds);
 
         $shouldOpen = $isRateLimit
+            || $currentState === CircuitState::Open
             || $currentState === CircuitState::HalfOpen
             || $failureCount >= max(1, $this->failureThreshold);
+
+        $openedAt = $record['opened_at'];
+        $cooldown = $requestedCooldown;
+
+        if ($shouldOpen) {
+            $newExpiresAt = $now + $requestedCooldown;
+            $existingExpiresAt = ($currentState === CircuitState::Open && $openedAt !== null)
+                ? ($openedAt + $record['cooldown_seconds'])
+                : 0;
+
+            // Never shorten an active longer cooldown (e.g., an in-flight 500 arriving after a 429).
+            if ($existingExpiresAt > $newExpiresAt) {
+                $cooldown = max(1, $existingExpiresAt - $now);
+            }
+
+            $openedAt = $now;
+        }
 
         $this->writeRecord($provider, [
             'state' => $shouldOpen ? CircuitState::Open->value : CircuitState::Closed->value,
             'failure_count' => $failureCount,
-            'opened_at' => $shouldOpen ? $now : $record['opened_at'],
+            'opened_at' => $openedAt,
             'cooldown_seconds' => $cooldown,
             'last_failure' => $sanitizedReason,
             'last_failure_at' => $nowIso,
@@ -126,14 +151,32 @@ final class CacheCircuitBreaker implements CircuitBreakerInterface
 
     public function snapshot(string $provider): array
     {
+        if (! $this->enabled) {
+            return [
+                'state' => CircuitState::Closed,
+                'failure_count' => 0,
+                'last_failure' => null,
+                'last_failure_at' => null,
+            ];
+        }
+
         $record = $this->readRecord($provider);
 
         return [
-            'state' => $this->enabled ? $this->resolveEffectiveState($record) : CircuitState::Closed,
+            'state' => $this->resolveEffectiveState($record),
             'failure_count' => $record['failure_count'],
             'last_failure' => $record['last_failure'],
             'last_failure_at' => $record['last_failure_at'],
         ];
+    }
+
+    public function releaseProbe(string $provider): void
+    {
+        if (! $this->enabled) {
+            return;
+        }
+
+        $this->repository()->forget($this->probeKey($provider));
     }
 
     public function reset(string $provider): void
@@ -193,14 +236,6 @@ final class CacheCircuitBreaker implements CircuitBreakerInterface
     {
         $ttl = max(self::STATE_TTL_SECONDS, $record['cooldown_seconds'] * 2);
         $this->repository()->put($this->stateKey($provider), $record, $ttl);
-    }
-
-    private function sanitizeReason(string $reason): string
-    {
-        $redacted = preg_replace('/([?&](?:apiKey|api_key|key|token|access_token)=)[^&\s]+/i', '$1[REDACTED]', $reason);
-        $clean = trim($redacted ?? $reason);
-
-        return mb_substr($clean, 0, 255);
     }
 
     private function stateKey(string $provider): string

@@ -154,7 +154,9 @@ final class DriverRegistry
                 timeout: $timeout,
                 region: is_string($providerConfig['region'] ?? null) ? $providerConfig['region'] : 'us',
                 parallelEnabled: (bool) ($providerConfig['parallel'] ?? true),
-                maxCacheTtlSeconds: is_numeric($providerConfig['max_cache_ttl'] ?? null) ? (int) $providerConfig['max_cache_ttl'] : 172800,
+                maxCacheTtlSeconds: array_key_exists('max_cache_ttl', $providerConfig)
+                    ? (is_numeric($providerConfig['max_cache_ttl']) ? (int) $providerConfig['max_cache_ttl'] : null)
+                    : 172800,
             ),
             'nominatim' => new NominatimDriver(
                 timeout: $timeout,

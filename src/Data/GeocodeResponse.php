@@ -117,7 +117,7 @@ final readonly class GeocodeResponse implements Countable, JsonSerializable
         $metadata = isset($data['metadata']) && is_array($data['metadata']) ? $data['metadata'] : [];
 
         return new self(
-            query: (string) ($data['query'] ?? ''),
+            query: is_string($data['query'] ?? null) ? $data['query'] : '',
             results: $results,
             usedFallback: (bool) ($data['usedFallback'] ?? false),
             failedProviders: $failedProviders,

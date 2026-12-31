@@ -109,7 +109,13 @@ final class PendingGeocodeQuery
     public function using(string|array $providers): self
     {
         $list = is_string($providers) ? [$providers] : $providers;
-        $this->providers = ConfigParser::parseProviderList($list);
+        $parsed = ConfigParser::parseProviderList($list);
+
+        if ($parsed === []) {
+            throw new InvalidConfigurationException('At least one valid provider name must be specified in using().');
+        }
+
+        $this->providers = $parsed;
 
         return $this;
     }

@@ -28,5 +28,7 @@ interface CircuitBreakerInterface
      */
     public function snapshot(string $provider): array;
 
+    public function releaseProbe(string $provider): void;
+
     public function reset(string $provider): void;
 }
