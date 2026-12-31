@@ -28,12 +28,17 @@ final class GeoapifyDriver extends AbstractGeocoder implements AutocompleteGeoco
 
     private const ATTRIBUTION = 'Powered by Geoapify | © OpenStreetMap contributors';
 
+    private readonly ?string $apiKey;
+
     public function __construct(
-        private readonly ?string $apiKey,
+        ?string $apiKey,
         private readonly int $timeout = 10,
         private readonly bool $parallelEnabled = true,
         private readonly ?int $maxCacheTtlSeconds = null,
-    ) {}
+    ) {
+        $trimmed = $apiKey !== null ? trim($apiKey) : '';
+        $this->apiKey = $trimmed !== '' ? $trimmed : null;
+    }
 
     public function getName(): string
     {
@@ -42,7 +47,7 @@ final class GeoapifyDriver extends AbstractGeocoder implements AutocompleteGeoco
 
     public function isConfigured(): bool
     {
-        return $this->apiKey !== null && trim($this->apiKey) !== '';
+        return $this->apiKey !== null;
     }
 
     public function capabilities(): ProviderCapabilities

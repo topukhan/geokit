@@ -24,6 +24,8 @@ final class NominatimDriver extends AbstractGeocoder implements ForwardGeocoderI
 
     private const ATTRIBUTION = '© OpenStreetMap contributors';
 
+    private readonly string $userAgent;
+
     private readonly string $baseUrl;
 
     private readonly bool $isPublicInstance;
@@ -33,15 +35,19 @@ final class NominatimDriver extends AbstractGeocoder implements ForwardGeocoderI
      */
     public function __construct(
         private readonly int $timeout = 10,
-        private readonly string $userAgent = 'Geokit Laravel Package/3.0',
+        string $userAgent = 'Geokit Laravel Package/3.0',
         string $baseUrl = self::DEFAULT_BASE_URL,
         bool $allowPrivateBaseUrl = false,
         private readonly ?bool $parallelEnabled = null,
         private readonly ?int $maxCacheTtlSeconds = null,
         ?Closure $hostResolver = null,
     ) {
+        $this->userAgent = trim($userAgent);
         $this->baseUrl = UrlValidator::validateBaseUrl($baseUrl, $allowPrivateBaseUrl, $hostResolver);
-        $this->isPublicInstance = str_contains(strtolower($this->baseUrl), 'nominatim.openstreetmap.org');
+
+        $parsedHost = parse_url($this->baseUrl, PHP_URL_HOST);
+        $normalizedHost = is_string($parsedHost) ? rtrim(strtolower(trim($parsedHost, '[]')), '.') : '';
+        $this->isPublicInstance = $normalizedHost === 'nominatim.openstreetmap.org';
     }
 
     public function getName(): string
@@ -51,7 +57,7 @@ final class NominatimDriver extends AbstractGeocoder implements ForwardGeocoderI
 
     public function isConfigured(): bool
     {
-        return trim($this->userAgent) !== '';
+        return $this->userAgent !== '';
     }
 
     public function capabilities(): ProviderCapabilities
@@ -137,7 +143,7 @@ final class NominatimDriver extends AbstractGeocoder implements ForwardGeocoderI
         $this->assertSuccessfulResponse($response);
         $data = $this->decodeJsonArray($response);
 
-        if (isset($data['error']) && is_string($data['error'])) {
+        if ($this->handleJsonErrorPayload($data, $response->status())) {
             return [];
         }
 
@@ -192,7 +198,7 @@ final class NominatimDriver extends AbstractGeocoder implements ForwardGeocoderI
         $this->assertSuccessfulResponse($response);
         $data = $this->decodeJsonArray($response);
 
-        if (isset($data['error']) && is_string($data['error'])) {
+        if ($this->handleJsonErrorPayload($data, $response->status())) {
             return [];
         }
 

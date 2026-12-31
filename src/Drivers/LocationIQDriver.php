@@ -31,15 +31,20 @@ final class LocationIQDriver extends AbstractGeocoder implements AutocompleteGeo
     // LocationIQ free tier allows caching responses for up to 48 hours.
     private const DEFAULT_MAX_CACHE_TTL = 172800;
 
+    private readonly ?string $apiKey;
+
     private readonly string $baseUrl;
 
     public function __construct(
-        private readonly ?string $apiKey,
+        ?string $apiKey,
         private readonly int $timeout = 10,
         string $region = 'us',
         private readonly bool $parallelEnabled = true,
         private readonly ?int $maxCacheTtlSeconds = self::DEFAULT_MAX_CACHE_TTL,
     ) {
+        $trimmed = $apiKey !== null ? trim($apiKey) : '';
+        $this->apiKey = $trimmed !== '' ? $trimmed : null;
+
         $normalizedRegion = strtolower(trim($region));
 
         if (! isset(self::REGIONS[$normalizedRegion])) {
@@ -56,7 +61,7 @@ final class LocationIQDriver extends AbstractGeocoder implements AutocompleteGeo
 
     public function isConfigured(): bool
     {
-        return $this->apiKey !== null && trim($this->apiKey) !== '';
+        return $this->apiKey !== null;
     }
 
     public function capabilities(): ProviderCapabilities
@@ -177,6 +182,10 @@ final class LocationIQDriver extends AbstractGeocoder implements AutocompleteGeo
         $this->assertSuccessfulResponse($response);
         $data = $this->decodeJsonArray($response);
 
+        if ($this->handleJsonErrorPayload($data, $response->status())) {
+            return [];
+        }
+
         $result = $this->transformItem($data, $this->nowIsoUtc());
 
         return $result !== null ? [$result] : [];
@@ -227,8 +236,7 @@ final class LocationIQDriver extends AbstractGeocoder implements AutocompleteGeo
         $this->assertSuccessfulResponse($response);
         $data = $this->decodeJsonArray($response);
 
-        // LocationIQ may return an associative error payload on 200/404.
-        if (isset($data['error']) && is_string($data['error'])) {
+        if ($this->handleJsonErrorPayload($data, $response->status())) {
             return [];
         }
 
