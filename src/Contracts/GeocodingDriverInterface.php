@@ -1,35 +1,25 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Topukhan\Geokit\Contracts;
 
-use Topukhan\Geokit\Data\GeocodeResult;
+use Topukhan\Geokit\Data\ProviderCapabilities;
 
 interface GeocodingDriverInterface
 {
     /**
-     * Get the provider name.
+     * Unique lowercase provider identifier (e.g., "geoapify", "locationiq", "nominatim").
      */
     public function getName(): string;
 
     /**
-     * Check if the provider is available (has valid API key, etc.).
+     * Whether this provider has all required configuration (API key, valid URL, etc.).
      */
-    public function isAvailable(): bool;
+    public function isConfigured(): bool;
 
     /**
-     * Search for addresses matching the given query.
-     *
-     * @param  string  $query  The search query
-     * @param  int  $maxResults  Maximum number of results to return
-     * @return GeocodeResult[] Array of geocode results
-     *
-     * @throws \Exception When the provider fails and should be skipped
+     * Declare supported operations, parallel eligibility, and caching/attribution policy.
      */
-    public function search(string $query, int $maxResults = 10): array;
-
-    /**
-     * Mark this provider as unavailable for the current session.
-     * This is called when quota is exceeded or API key is invalid.
-     */
-    public function markUnavailable(): void;
+    public function capabilities(): ProviderCapabilities;
 }
